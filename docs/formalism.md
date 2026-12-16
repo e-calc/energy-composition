@@ -155,6 +155,23 @@ and on the YOLO26 and RFML model structure in
 | No static power, no saving | with `s = 0`, `parallel` and `sequential` cost the same |
 | Affine in `s` | `E(s) − E(0) = s·(T − busy)`, a slope that is zero or negative |
 | Coarser overlap saves more | `E(parallel(sequential(a,b), sequential(c,d))) ≤ E(sequential(parallel(a,c), parallel(b,d)))` |
+| Variance additivity | `σ²(sequential(a, b)) = σ²(a) + σ²(b)` and `σ²(parallel(a, b)) = σ²(a) + σ²(b)` when every non-zero member carries variance |
+
+### Uncertainty and variance propagation
+
+A `Signature` may optionally carry measurement standard deviations (`time_std_seconds`,
+`energy_std_joules`), e.g. from repeated Zeus trials (`--repeats > 1`). They convert to variances
+(`σ²`) on `Cost` and propagate additively through both `sequential` and `parallel`:
+
+```text
+σ²(a ⊗ b) = σ²(a) + σ²(b)          σ²(a ⊕ b) = σ²(a) + σ²(b)
+```
+
+`Estimate.energy_std_joules` returns `√σ²`, and `Estimate.energy_confidence_interval(s, z=1.96)`
+returns `(max(0, E − z·σ), E + z·σ)`. If any non-zero kernel in a composition lacks variance
+(`None`), the composed variance is `None` rather than silently treating unknown uncertainty as
+zero. Variance fields are omitted from JSON when `None`, keeping existing signature files
+unchanged.
 
 Three things are deliberately **not** laws, and the tests assert the counterexamples:
 

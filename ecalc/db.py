@@ -382,14 +382,21 @@ def signature_database(conn: sqlite3.Connection) -> SignatureDatabase:
     that is no longer supported (``dtype`` not in ``PRECISIONS``) are left out."""
     database = SignatureDatabase()
     known: dict[tuple[str, str], KernelSpecification] = {}
-    for r in conn.execute("SELECT kernel_key, gpu_name, freq_label, dtype, short_desc, signature_json, energy_j, time_s "
+    for r in conn.execute("SELECT kernel_key, gpu_name, freq_label, dtype, short_desc, signature_json, energy_j, time_s, "
+                          "energy_std_j, time_std_s "
                           "FROM kernel_energy WHERE energy_j IS NOT NULL AND time_s IS NOT NULL"):
         if r["dtype"] not in PRECISIONS:
             continue
         specification = known.setdefault((r["kernel_key"], r["dtype"]), kernel_specification(
             r["kernel_key"], r["signature_json"], r["short_desc"] or "", r["dtype"]))
-        database.add_signature(Signature(specification, Platform(r["gpu_name"], r["freq_label"]),
-                                         r["time_s"], r["energy_j"]))
+        database.add_signature(Signature(
+            specification,
+            Platform(r["gpu_name"], r["freq_label"]),
+            r["time_s"],
+            r["energy_j"],
+            time_std_seconds=r["time_std_s"],
+            energy_std_joules=r["energy_std_j"],
+        ))
     for r in conn.execute("SELECT gpu_name, freq_label, power_w FROM static_power "
                           "WHERE power_w IS NOT NULL AND method=?", (STATIC_POWER_METHOD,)):
         database.add_static_power(StaticPower(Platform(r["gpu_name"], r["freq_label"]), r["power_w"]))

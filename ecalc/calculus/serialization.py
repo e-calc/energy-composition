@@ -75,12 +75,26 @@ def _signature_fields(signature: Signature) -> dict:
            "provenance": signature.provenance}
     if signature.detail:
         out["detail"] = signature.detail
+    if signature.time_std_seconds is not None:
+        out["time_std_seconds"] = signature.time_std_seconds
+    if signature.energy_std_joules is not None:
+        out["energy_std_joules"] = signature.energy_std_joules
     return out
 
 
 def _signature_from_fields(data: Mapping, kernel: KernelSpecification) -> Signature:
-    return Signature(kernel, platform_from_dict(data["platform"]), float(data["time_seconds"]),
-                     float(data["energy_joules"]), data.get("provenance", MEASURED), data.get("detail", ""))
+    time_std = data.get("time_std_seconds")
+    energy_std = data.get("energy_std_joules")
+    return Signature(
+        kernel,
+        platform_from_dict(data["platform"]),
+        float(data["time_seconds"]),
+        float(data["energy_joules"]),
+        data.get("provenance", MEASURED),
+        data.get("detail", ""),
+        None if time_std is None else float(time_std),
+        None if energy_std is None else float(energy_std),
+    )
 
 
 def signature_to_dict(signature: Signature) -> dict:
@@ -90,7 +104,7 @@ def signature_to_dict(signature: Signature) -> dict:
 def signature_from_dict(data: Mapping) -> Signature:
     _check_schema(data, SIGNATURE_SCHEMA)
     _check_keys(data, {"schema", "key", "kernel", "platform", "time_seconds", "energy_joules", "provenance",
-                       "detail"}, "signature")
+                       "detail", "time_std_seconds", "energy_std_joules"}, "signature")
     return _signature_from_fields(data, _kernel_from_entry(data["key"], data["kernel"]))
 
 

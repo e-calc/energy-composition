@@ -198,7 +198,7 @@ def summarize(estimate: Estimate, static_power: StaticPower, negative_dynamic: s
     in_sequence = estimate.cost.energy_joules
     provenance = {name: {"kernels": total.kernel_count, "time_seconds": total.time_seconds,
                          "energy_joules": total.energy_joules} for name, total in estimate.by_provenance().items()}
-    return {
+    out = {
         "platform": str(estimate.platform),
         "static_power_watts": static_power.watts,
         "kernels": len(estimate.leaves), "unique_kernels": len({leaf.specification.key for leaf in estimate.leaves}),
@@ -210,6 +210,11 @@ def summarize(estimate: Estimate, static_power: StaticPower, negative_dynamic: s
         "overlap_saving_joules": in_sequence - energy,
         "provenance": provenance,
     }
+    if estimate.energy_std_joules is not None:
+        out["energy_std_joules"] = estimate.energy_std_joules
+    if estimate.time_std_seconds is not None:
+        out["time_std_seconds"] = estimate.time_std_seconds
+    return out
 
 
 def print_summary(title: str, summary: dict, reference: dict | None = None, show_time: bool = True) -> None:
@@ -219,7 +224,9 @@ def print_summary(title: str, summary: dict, reference: dict | None = None, show
     print(f"  kernels             {summary['kernels']} ({summary['unique_kernels']} unique)")
     if show_time:
         print(f"  time                {_microseconds(summary['time_seconds'])}")
-    print(f"  energy              {_millijoules(summary['energy_joules'])}")
+    std = summary.get("energy_std_joules")
+    std_suffix = f" (+/- {_millijoules(std)})" if std is not None else ""
+    print(f"  energy              {_millijoules(summary['energy_joules'])}{std_suffix}")
     print(f"    static  s*T       {_millijoules(summary['static_energy_joules'])}")
     print(f"    dynamic d         {_millijoules(summary['dynamic_energy_joules'])}")
     if summary["overlap_saving_joules"] != 0:

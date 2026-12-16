@@ -33,6 +33,10 @@ def _checked(name: str, value: float) -> float:
     return value
 
 
+def _checked_optional(name: str, value: float | None) -> float | None:
+    return None if value is None else _checked(name, value)
+
+
 @dataclasses.dataclass(frozen=True)
 class Cost:
     """Time and energy of a kernel or of any composition of kernels.
@@ -42,17 +46,52 @@ class Cost:
     ``busy_seconds``   sum of the member kernels' durations: how long they would take back to
                        back. Equal to ``time_seconds`` for one kernel and for anything sequential
                        (the default); larger under overlap.
+    ``time_variance_seconds2`` / ``energy_variance_joules2``
+                       optional measurement variances (squared standard deviations). When present
+                       on every non-zero member of a composition, variances add under both
+                       ``sequential`` and ``parallel``.
     """
 
     time_seconds: float
     energy_joules: float
     busy_seconds: float | None = None
+    time_variance_seconds2: float | None = None
+    energy_variance_joules2: float | None = None
 
     def __post_init__(self) -> None:
         if self.busy_seconds is None:
             object.__setattr__(self, "busy_seconds", self.time_seconds)
         for field in ("time_seconds", "energy_joules", "busy_seconds"):
             object.__setattr__(self, field, _checked(field, getattr(self, field)))
+        for field in ("time_variance_seconds2", "energy_variance_joules2"):
+            object.__setattr__(self, field, _checked_optional(field, getattr(self, field)))
+
+    @property
+    def is_zero(self) -> bool:
+        return (
+            self.time_seconds == 0.0
+            and self.energy_joules == 0.0
+            and self.busy_seconds == 0.0
+            and self.time_variance_seconds2 is None
+            and self.energy_variance_joules2 is None
+        )
+
+    @property
+    def time_std_seconds(self) -> float | None:
+        return None if self.time_variance_seconds2 is None else math.sqrt(self.time_variance_seconds2)
+
+    @property
+    def energy_std_joules(self) -> float | None:
+        return None if self.energy_variance_joules2 is None else math.sqrt(self.energy_variance_joules2)
+
+    def energy_confidence_interval(self, static_power_watts: float, z: float = 1.96) -> tuple[float, float] | None:
+        """Symmetric confidence interval ``(max(0, E - z*std), E + z*std)``, or ``None`` if no variance."""
+        z = _checked("z", z)
+        std = self.energy_std_joules
+        if std is None:
+            return None
+        mean = self.energy(static_power_watts)
+        return (max(0.0, mean - z * std), mean + z * std)
 
     def static_energy(self, static_power_watts: float) -> float:
         """``s * T``."""
@@ -82,20 +121,35 @@ ZERO = Cost(0.0, 0.0, 0.0)
 """The identity of both operators: nothing runs."""
 
 
+def _combine_variances(costs: tuple[Cost, ...], attr: str) -> float | None:
+    """Sum variances across non-zero members; ``None`` if empty or any non-zero member lacks variance."""
+    active = [c for c in costs if not c.is_zero]
+    if not active:
+        return None
+    values = [getattr(c, attr) for c in active]
+    if any(v is None for v in values):
+        return None
+    return math.fsum(values)
+
+
 def sequential(*costs: Cost) -> Cost:
-    """Costs run back to back: times add, energies add."""
+    """Costs run back to back: times add, energies add, variances add."""
     return Cost(
         math.fsum(c.time_seconds for c in costs),
         math.fsum(c.energy_joules for c in costs),
         math.fsum(c.busy_seconds for c in costs),
+        _combine_variances(costs, "time_variance_seconds2"),
+        _combine_variances(costs, "energy_variance_joules2"),
     )
 
 
 def parallel(*costs: Cost) -> Cost:
     """Costs overlap, all starting together: the duration is the longest one, static power is
-    paid once over it, dynamic energies add."""
+    paid once over it, dynamic energies add, variances add."""
     return Cost(
         max((c.time_seconds for c in costs), default=0.0),
         math.fsum(c.energy_joules for c in costs),
         math.fsum(c.busy_seconds for c in costs),
+        _combine_variances(costs, "time_variance_seconds2"),
+        _combine_variances(costs, "energy_variance_joules2"),
     )

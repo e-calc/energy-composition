@@ -75,6 +75,8 @@ class Signature:
     energy_joules: float
     provenance: str = MEASURED
     detail: str = ""  # anchors of an interpolation, or the fitted formula
+    time_std_seconds: float | None = None
+    energy_std_joules: float | None = None
 
     def __post_init__(self) -> None:
         for field in ("time_seconds", "energy_joules"):
@@ -82,8 +84,23 @@ class Signature:
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{self.kernel.key}: {field} must be finite and >= 0, got {value!r}")
             object.__setattr__(self, field, value)
+        for field in ("time_std_seconds", "energy_std_joules"):
+            raw = getattr(self, field)
+            if raw is not None:
+                value = float(raw)
+                if not math.isfinite(value) or value < 0:
+                    raise ValueError(f"{self.kernel.key}: {field} must be finite and >= 0, got {value!r}")
+                object.__setattr__(self, field, value)
         if self.provenance not in PROVENANCES:
             raise ValueError(f"unknown provenance {self.provenance!r}; known: {PROVENANCES}")
+
+    @property
+    def time_variance_seconds2(self) -> float | None:
+        return None if self.time_std_seconds is None else self.time_std_seconds ** 2
+
+    @property
+    def energy_variance_joules2(self) -> float | None:
+        return None if self.energy_std_joules is None else self.energy_std_joules ** 2
 
     @property
     def power_watts(self) -> float:
@@ -102,4 +119,10 @@ class Signature:
         return static_power_watts(static_power, self.platform), self.time_seconds, self.dynamic_energy(static_power)
 
     def cost(self) -> Cost:
-        return Cost(self.time_seconds, self.energy_joules, self.time_seconds)
+        return Cost(
+            self.time_seconds,
+            self.energy_joules,
+            self.time_seconds,
+            self.time_variance_seconds2,
+            self.energy_variance_joules2,
+        )

@@ -130,6 +130,38 @@ class Estimate:
     def time_seconds(self) -> float:
         return self.cost.time_seconds
 
+    @property
+    def time_variance_seconds2(self) -> float | None:
+        return self.cost.time_variance_seconds2
+
+    @property
+    def time_std_seconds(self) -> float | None:
+        return self.cost.time_std_seconds
+
+    @property
+    def energy_variance_joules2(self) -> float | None:
+        return self.cost.energy_variance_joules2
+
+    @property
+    def energy_std_joules(self) -> float | None:
+        return self.cost.energy_std_joules
+
+    def energy_confidence_interval(
+        self,
+        static_power: StaticPower | float,
+        *,
+        z: float = 1.96,
+        negative_dynamic: str = "raise",
+    ) -> tuple[float, float] | None:
+        """Confidence interval ``(max(0, E - z*std), E + z*std)`` in joules, or ``None``."""
+        mean = self.energy(static_power, negative_dynamic=negative_dynamic)
+        std = self.cost.energy_std_joules
+        if std is None:
+            return None
+        if z < 0:
+            raise ValueError(f"z must be >= 0, got {z!r}")
+        return (max(0.0, mean - z * std), mean + z * std)
+
     def energy(self, static_power: StaticPower | float, *, negative_dynamic: str = "raise") -> float:
         """Energy in joules under ``static_power``.
 

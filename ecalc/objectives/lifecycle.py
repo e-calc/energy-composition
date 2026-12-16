@@ -126,6 +126,8 @@ class LifecycleEnergy:
     inference_batch_size: int
     train_step_time_seconds: float = 0.0
     inference_batch_time_seconds: float = 0.0
+    train_step_energy_std_joules: float | None = None
+    inference_batch_energy_std_joules: float | None = None
     train_provenance: Mapping[str, int] = dataclasses.field(default_factory=dict)
     inference_provenance: Mapping[str, int] = dataclasses.field(default_factory=dict)
 
@@ -153,6 +155,18 @@ class LifecycleEnergy:
             "inference_batch_time_seconds",
             _non_negative("inference_batch_time_seconds", self.inference_batch_time_seconds),
         )
+        if self.train_step_energy_std_joules is not None:
+            object.__setattr__(
+                self,
+                "train_step_energy_std_joules",
+                _non_negative("train_step_energy_std_joules", self.train_step_energy_std_joules),
+            )
+        if self.inference_batch_energy_std_joules is not None:
+            object.__setattr__(
+                self,
+                "inference_batch_energy_std_joules",
+                _non_negative("inference_batch_energy_std_joules", self.inference_batch_energy_std_joules),
+            )
         object.__setattr__(self, "train_provenance", dict(self.train_provenance))
         object.__setattr__(self, "inference_provenance", dict(self.inference_provenance))
 
@@ -160,6 +174,13 @@ class LifecycleEnergy:
     def train_energy_joules(self) -> float:
         """Total training energy ``E_train = train_steps * E_step``."""
         return self.train_steps * self.train_step_energy_joules
+
+    @property
+    def train_energy_std_joules(self) -> float | None:
+        """Propagated standard deviation across ``train_steps`` independent steps."""
+        if self.train_step_energy_std_joules is None:
+            return None
+        return math.sqrt(self.train_steps) * self.train_step_energy_std_joules
 
     @property
     def inference_energy_per_query_joules(self) -> float:
@@ -171,13 +192,34 @@ class LifecycleEnergy:
         n = _non_negative("deployment_scale", deployment_scale)
         return self.train_energy_joules + n * self.inference_energy_per_query_joules
 
+    def total_energy_std(self, deployment_scale: float) -> float | None:
+        """Propagated standard deviation of ``E_total(N)`` when step & inference variances exist."""
+        n = _non_negative("deployment_scale", deployment_scale)
+        if self.train_step_energy_std_joules is None or self.inference_batch_energy_std_joules is None:
+            return None
+        train_var = self.train_steps * (self.train_step_energy_std_joules ** 2)
+        inf_batches = n / self.inference_batch_size
+        inf_var = inf_batches * (self.inference_batch_energy_std_joules ** 2)
+        return math.sqrt(train_var + inf_var)
+
+    def total_energy_confidence_interval(
+        self, deployment_scale: float, *, z: float = 1.96
+    ) -> tuple[float, float] | None:
+        """Confidence interval ``(max(0, E - z*std), E + z*std)`` for ``E_total(N)``."""
+        z = _non_negative("z", z)
+        std = self.total_energy_std(deployment_scale)
+        if std is None:
+            return None
+        mean = self.total_energy(deployment_scale)
+        return (max(0.0, mean - z * std), mean + z * std)
+
     def train_fraction(self, deployment_scale: float) -> float:
         """Share of lifecycle energy spent in training at deployment scale ``N``."""
         total = self.total_energy(deployment_scale)
         return self.train_energy_joules / total if total > 0 else 0.0
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "platform": platform_to_dict(self.platform),
             "static_power_watts": self.static_power_watts,
             "train_step_energy_joules": self.train_step_energy_joules,
@@ -190,9 +232,16 @@ class LifecycleEnergy:
             "train_provenance": dict(self.train_provenance),
             "inference_provenance": dict(self.inference_provenance),
         }
+        if self.train_step_energy_std_joules is not None:
+            out["train_step_energy_std_joules"] = self.train_step_energy_std_joules
+        if self.inference_batch_energy_std_joules is not None:
+            out["inference_batch_energy_std_joules"] = self.inference_batch_energy_std_joules
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "LifecycleEnergy":
+        tr_std = data.get("train_step_energy_std_joules")
+        inf_std = data.get("inference_batch_energy_std_joules")
         return cls(
             platform=platform_from_dict(data["platform"]),
             static_power_watts=float(data["static_power_watts"]),
@@ -203,6 +252,8 @@ class LifecycleEnergy:
             inference_batch_size=int(data["inference_batch_size"]),
             train_step_time_seconds=float(data.get("train_step_time_seconds", 0.0)),
             inference_batch_time_seconds=float(data.get("inference_batch_time_seconds", 0.0)),
+            train_step_energy_std_joules=None if tr_std is None else float(tr_std),
+            inference_batch_energy_std_joules=None if inf_std is None else float(inf_std),
             train_provenance=dict(data.get("train_provenance", {})),
             inference_provenance=dict(data.get("inference_provenance", {})),
         )
@@ -236,6 +287,8 @@ def compose_lifecycle_energy(
         inference_batch_size=inference_batch_size,
         train_step_time_seconds=train_est.time_seconds,
         inference_batch_time_seconds=inf_est.time_seconds,
+        train_step_energy_std_joules=train_est.energy_std_joules,
+        inference_batch_energy_std_joules=inf_est.energy_std_joules,
         train_provenance={k: v.kernel_count for k, v in train_est.by_provenance().items()},
         inference_provenance={k: v.kernel_count for k, v in inf_est.by_provenance().items()},
     )

@@ -175,12 +175,3 @@ end-to-end training step (`rf_vgg`, `rf_resnet`, and `rf_lstm`), and at batch 32
     five `bs=8` models on the `mAP` Pareto frontier (`39.6 kJ` to `381.3 kJ`). Under
     `cv_detection_iou_loss` ($\lambda = 0.5$), `yolo26s/bs=8` wins the balanced tradeoff while
     `yolo26x/bs=8` wins at $\lambda = 0$ and `yolo26n/bs=8` wins at $\lambda = 1$.
-
-### Known scope limits
-
-- Measurements reflect GPU energy only; host CPU data-loading and wall-power overhead are external
-  to Zeus.
-- Stored YOLO26 forward/backward pipelines use Conv+BN fused weights; RFML models have no batch
-  normalization.
-- The preliminary A40 loss/optimizer sweep ran with GPU persistence mode off and `repeats=1`; re-run
-  with `sudo nvidia-smi -i 0 -pm 1` and `--repeats 3` for final reference databases.
