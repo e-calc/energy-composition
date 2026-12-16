@@ -150,7 +150,7 @@ Each model's forward pass is estimated as a `sequential` of its kernels, which i
 measured kernel energies, and compared with a measurement of the whole model. The estimate uses
 no whole-model measurement.
 
-![Composed energy per forward pass as stacked static and dynamic bars, with the measured whole-model energy marked above each bar. Left: YOLO26 n, s, m, l and x at batch size 8, errors -0.2%, -1.2%, -1.1%, -1.0% and -0.9%. Right: rf_vgg, rf_resnet and rf_lstm at batch size 256, errors +2.5%, +1.5% and +0.2%.](docs/figures/yolo26_rfml_a40.png)
+![Composed energy per forward pass as stacked static and dynamic bars, with the measured whole-model energy marked above each bar. Left: YOLO26 n, s, m, l and x at batch size 8, errors -0.2%, -1.2%, -1.1%, -1.0% and -0.9%. Right: rf_vgg, rf_resnet and rf_lstm at batch size 256, errors -0.7%, +1.5% and +1.1%.](docs/figures/yolo26_rfml_a40.png)
 
 Left: YOLO26 at batch size 8, 640 × 640 images. Right: RFML at batch size 256, 2 × 1024 IQ
 frames. A bar is the composed energy, split into static (`s·T`, with `s` = 89.7 W) and dynamic;
@@ -158,7 +158,7 @@ the black line is the measured whole model, and the label is the error of the co
 
 - **YOLO26.** The composed energy is within 1.2% of the measurement for all five models, from
 2.7 J (yolo26n) to 27 J (yolo26x) per forward pass.
-- **RFML.** The composed energy is within 2.5% for the three models, from 0.6 J to 5 J.
+- **RFML.** The composed energy is within 1.5% for the three models, from 0.6 J to 5 J.
 - **Static power.** Between 30% and 35% of the energy of every model is static.
 
 Setup: one NVIDIA A40 with a 300 W power cap, FP32 with TF32, PyTorch 2.14.

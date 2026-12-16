@@ -157,21 +157,23 @@ end-to-end training step (`rf_vgg`, `rf_resnet`, and `rf_lstm`), and at batch 32
 
 ### Representative tradeoff examples
 
-- **Deployment-scale crossover (`rfml_classification_hinge`, $\lambda = 0.5$ normalized)**:
-  - At $N = 1{,}000$ (training-dominated), `rf_vgg/bs=32` wins ($E_{\text{total}} = 343.1\text{ J}$)
-    over `rf_resnet/bs=32` ($E_{\text{total}} = 706.2\text{ J}$, $B = 0.1912$).
-  - At $N \ge 10^5$, the ranking flips to `rf_resnet/bs=32`, whose lower loss outweighs its higher
-    energy at balanced $\lambda = 0.5$.
-- **Scale-dependent frontier membership (`rfml_classification_top_k` & `rfml_clustering_normalized_cut`)**:
-  - On `rfml_classification_top_k`, the Pareto frontier grows from `3/6` configurations at
-    $N = 1{,}000$ to `4/6` at $N \ge 10^5$ as per-query inference efficiency separates batch sizes;
-    on `rfml_clustering_normalized_cut`, it tightens from `4/6` at $N = 1{,}000$ to `3/6` at
-    $N \ge 10^5$.
+- **Physical training-vs.-inference energy crossover (`rfml_clustering_normalized_cut` & `rfml_classification_top_k`)**:
+  - On `rfml_clustering_normalized_cut`, `rf_resnet/bs=256` has lower training energy ($370.3\text{ J}$
+    vs. $413.8\text{ J}$) while `rf_vgg/bs=32` has lower per-query inference energy ($3.23\text{ mJ}$
+    vs. $4.92\text{ mJ/query}$) and lower loss ($6.3849$ vs. $6.4153$). Their total lifecycle energy
+    lines physically cross at $N \approx 25{,}858$ queries ($497\text{ J}$): below the crossover both
+    sit on the Pareto frontier (`4/6`), whereas above it `rf_vgg/bs=32` strictly dominates
+    `rf_resnet/bs=256` and tightens the frontier to `3/6`.
+  - On `rfml_classification_top_k`, the symmetric crossover occurs at $N \approx 13{,}029$ queries
+    ($E_{\text{train}}$: $366.6\text{ J}$ for `rf_resnet/bs=256` vs. $388.5\text{ J}$ for
+    `rf_vgg/bs=32`), causing `rf_vgg/bs=32` to enter the global Pareto frontier (`3/6` at
+    $N = 1{,}000$ to `4/6` at $N \ge 10^5$).
 - **CV object detection (`cv_detection_yolo26_loss` & `cv_detection_iou_loss`, COCO val2017)**:
   - Across `yolo26{n, s, m, l, x}` at batch 1 and 8, real COCO `mAP` increases monotonically from
     `0.417` (`yolo26n`) to `0.600` (`yolo26x`) while gain-normalized `iou_loss` falls from `0.200`
     to `0.140`.
   - At $N = 10^5$, all five `bs=1` configurations are strictly dominated and pruned, leaving the
-    five `bs=8` models on the `mAP` Pareto frontier (`39.6 kJ` to `381.3 kJ`). Under
-    `cv_detection_iou_loss` ($\lambda = 0.5$), `yolo26s/bs=8` wins the balanced tradeoff while
-    `yolo26x/bs=8` wins at $\lambda = 0$ and `yolo26n/bs=8` wins at $\lambda = 1$.
+    five `bs=8` models on the `mAP` Pareto frontier (`38.7 kJ` to `380.5 kJ` under `iou_loss`;
+    `39.6 kJ` to `381.3 kJ` under `yolo26_loss`). Under `cv_detection_iou_loss` ($\lambda = 0.5$
+    normalized), `yolo26s/bs=8` wins the balanced tradeoff while `yolo26x/bs=8` wins at $\lambda = 0$
+    and `yolo26n/bs=8` wins at $\lambda = 1$.
