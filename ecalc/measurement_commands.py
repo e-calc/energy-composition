@@ -49,9 +49,9 @@ def add_measure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cooldown", type=float, default=3.0)
     parser.add_argument("--warmup", type=int, default=50)
     parser.add_argument("--calibration", type=int, default=1000)
-    parser.add_argument("--settle", type=float, default=None,
+    parser.add_argument("--settle", type=float, default=3.0,
                         help="run the workload this many seconds before each Zeus window (warmup_settle_duration; "
-                             "replaces --warmup for the trial) so the GPU reaches its thermal state")
+                             "replaces --warmup for the trial) so the GPU reaches its thermal state; 0 to disable")
     parser.add_argument("--lock-mhz", type=int, default=None, help="best-effort SM clock lock (needs root)")
     parser.add_argument("--profile-kernel-time", action="store_true")
     parser.add_argument("--one2many", action="store_true", help="measure the one-to-many head variant (<name>-nms)")
@@ -77,7 +77,8 @@ def add_direction_argument(parser: argparse.ArgumentParser) -> None:
 def make_config(args) -> C.MeasureConfig:
     return C.MeasureConfig(
         measurement_duration_s=args.measurement_duration, cooldown_s=args.cooldown, num_warmup=args.warmup,
-        num_calibration=args.calibration, warmup_settle_s=args.settle, repeats=args.repeats,
+        num_calibration=args.calibration, warmup_settle_s=(args.settle if args.settle and args.settle > 0 else None),
+        repeats=args.repeats,
         dtype=set_precision(), profile_kernel_time=args.profile_kernel_time, lock_mhz=args.lock_mhz,
     )
 

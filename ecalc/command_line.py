@@ -5,6 +5,8 @@
     ecalc plan       which kernels of a model are measured, fillable by formula, or missing
     ecalc inspect    capture a model's kernels on CPU; optionally write its pipeline file
     ecalc export     write the measurement store as a signature database (JSON Lines)
+    ecalc objectives list cataloged objectives, rank candidates by B'(x; lambda, N), or compute Pareto frontiers
+    ecalc predicates evaluate and prune candidate sets with machine-readable ES-ML predicates
     ecalc measure    static-power | kernels | model      (needs a CUDA GPU)
 
 ``estimate``, ``compose`` and ``plan`` need neither a GPU nor torch when the pipeline is in the
@@ -409,6 +411,176 @@ def export_command(args) -> int:
     return 0
 
 
+def objectives_list_command(args) -> int:
+    from .objectives import coverage_markdown, list_objectives
+
+    specs = list_objectives(domain=args.domain, task=args.task)
+    if args.json:
+        print(json.dumps([spec.to_dict() for spec in specs], indent=2))
+        return 0
+    if args.markdown:
+        print(coverage_markdown())
+        return 0
+    print(f"{'name':22} {'task':17} {'domains':14} {'primary':11} display name")
+    for spec in specs:
+        domains = ",".join(spec.domains)
+        print(f"{spec.name:22} {spec.task:17} {domains:14} {spec.primary_metric:11} {spec.display_name}")
+    return 0
+
+
+def objectives_rank_command(args) -> int:
+    from .objectives import load_study
+
+    try:
+        study = load_study(args.study)
+        ranked = study.rank(
+            args.lam,
+            args.scale,
+            mode=args.mode,
+            reference_name=args.reference,
+            pareto_only=args.pareto_only,
+        )
+    except (OSError, ValueError, KeyError) as error:
+        raise CommandError(str(error)) from None
+    rows = [
+        {
+            "rank": idx,
+            "name": item.candidate.name,
+            "model": item.candidate.model,
+            "score": item.score,
+            "loss": item.loss_value,
+            "total_energy_joules": item.total_energy_joules,
+            "train_energy_joules": item.train_energy_joules,
+            "inference_energy_joules": item.inference_energy_joules,
+            "metrics": dict(item.candidate.metrics),
+        }
+        for idx, item in enumerate(ranked, start=1)
+    ]
+    if args.json:
+        print(json.dumps({"study": study.name, "mode": args.mode, "lambda": args.lam, "scale": args.scale,
+                          "ranking": rows}, indent=2))
+        return 0
+    print(f"{study.name} ({study.domain}/{study.task}/{study.objective}) — mode={args.mode}, "
+          f"lambda={args.lam:g}, N={args.scale:g}")
+    print(f"  {'#':>2}  {'candidate':28} {'B\'':>11} {'B(x)':>9} {'E_total (J)':>13} {'E_train (J)':>12} {'N*E_inf (J)':>12}")
+    for row in rows:
+        print(f"  {row['rank']:>2}  {row['name']:28} {row['score']:>11.5g} {row['loss']:>9.4f} "
+              f"{row['total_energy_joules']:>13.3f} {row['train_energy_joules']:>12.3f} "
+              f"{row['inference_energy_joules']:>12.3f}")
+    return 0
+
+
+def objectives_frontier_command(args) -> int:
+    from .objectives import load_study
+
+    try:
+        study = load_study(args.study)
+        front = study.pareto(args.scale, metric=args.metric)
+    except (OSError, ValueError, KeyError) as error:
+        raise CommandError(str(error)) from None
+    rows = [
+        {
+            "name": c.name,
+            "model": c.model,
+            "loss": c.loss_value,
+            "total_energy_joules": c.total_energy(args.scale),
+            "train_energy_joules": c.energy.train_energy_joules,
+            "inference_energy_joules": args.scale * c.energy.inference_energy_per_query_joules,
+            "metrics": dict(c.metrics),
+        }
+        for c in front
+    ]
+    if args.json:
+        print(json.dumps({"study": study.name, "scale": args.scale, "metric": args.metric, "frontier": rows}, indent=2))
+        return 0
+    quality_label = args.metric or "loss"
+    print(f"{study.name} — Pareto frontier at N={args.scale:g} (energy vs {quality_label}): "
+          f"{len(front)}/{len(study.candidates)} non-dominated")
+    print(f"  {'candidate':28} {'E_total (J)':>13} {'B(x)':>9}  metrics")
+    for row in rows:
+        metrics_str = ", ".join(f"{k}={v:.4f}" for k, v in sorted(row["metrics"].items()))
+        print(f"  {row['name']:28} {row['total_energy_joules']:>13.3f} {row['loss']:>9.4f}  {metrics_str}")
+    return 0
+
+
+def predicates_check_command(args) -> int:
+    from .objectives import load_study
+    from .predicates import (
+        And,
+        DominatedAcrossScale,
+        MeetsEnergyBudget,
+        MeetsLatency,
+        MeetsLossTarget,
+        MeetsMetricTarget,
+        Not,
+        ParetoOptimal,
+        WithinPowerCap,
+        dump_predicate,
+        filter_candidates,
+        load_predicate,
+        predicate_to_dict,
+    )
+
+    try:
+        study = load_study(args.study)
+        clauses = []
+        if args.predicate:
+            clauses.append(load_predicate(args.predicate))
+        if args.max_joules is not None:
+            if args.scale is None:
+                raise CommandError("--scale is required with --max-joules")
+            clauses.append(MeetsEnergyBudget(args.scale, args.max_joules))
+        if args.min_metric is not None:
+            if not args.metric:
+                raise CommandError("--metric is required with --min-metric")
+            clauses.append(MeetsMetricTarget(args.metric, args.min_metric, higher_is_better=True))
+        if args.max_metric is not None:
+            if not args.metric:
+                raise CommandError("--metric is required with --max-metric")
+            clauses.append(MeetsMetricTarget(args.metric, args.max_metric, higher_is_better=False))
+        if args.max_loss is not None:
+            clauses.append(MeetsLossTarget(args.max_loss))
+        if args.max_watts is not None:
+            clauses.append(WithinPowerCap(args.max_watts))
+        if args.max_latency_ms is not None:
+            clauses.append(MeetsLatency(args.max_latency_ms / 1e3))
+        if args.pareto_only:
+            if args.scale is None:
+                raise CommandError("--scale is required with --pareto-only")
+            clauses.append(ParetoOptimal(args.scale, metric=args.metric))
+        if args.prune_scale_range is not None:
+            lo, hi = args.prune_scale_range
+            clauses.append(Not(DominatedAcrossScale(lo, hi, metric=args.metric)))
+        if not clauses:
+            raise CommandError("provide --predicate or at least one constraint flag (e.g. --pareto-only, --max-joules)")
+        predicate = clauses[0] if len(clauses) == 1 else And(tuple(clauses))
+        if args.dump_predicate:
+            dump_predicate(predicate, args.dump_predicate)
+        kept, pruned = filter_candidates(study.candidates, predicate)
+    except (OSError, ValueError, KeyError) as error:
+        raise CommandError(str(error)) from None
+
+    payload = {
+        "study": study.name,
+        "predicate": predicate_to_dict(predicate),
+        "kept": [c.name for c in kept],
+        "pruned": [{"candidate": c.name, "proof": res.to_dict()} for c, res in pruned],
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    print(f"{study.name}: kept {len(kept)}/{len(study.candidates)} candidates")
+    if kept:
+        print("  kept:")
+        for c in kept:
+            print(f"    + {c.name}")
+    if pruned:
+        print("  pruned:")
+        for c, res in pruned:
+            print(f"    - {c.name:28} ({res.reason})")
+    return 0
+
+
 MEASURE_COMMANDS = {"static-power": "static_power_main", "kernels": "kernels_main", "model": "model_main"}
 
 
@@ -460,6 +632,55 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--store", default=str(C.DB_PATH), help="SQLite measurement store")
     export.add_argument("--output", default=str(C.SIGNATURE_DATABASE_PATH), help="JSON Lines file to write")
     export.set_defaults(run=export_command)
+
+    from .objectives import DOMAINS, MODE_NORMALIZED, MODE_RAW, TASKS
+
+    objectives = commands.add_parser("objectives", help="cataloged task objectives, B'(x; lambda, N) ranking, and Pareto frontiers")
+    obj_sub = objectives.add_subparsers(dest="objectives_command", required=True)
+
+    obj_list = obj_sub.add_parser("list", help="list cataloged objective functions and coverage")
+    obj_list.add_argument("--domain", choices=list(DOMAINS), default=None)
+    obj_list.add_argument("--task", choices=list(TASKS), default=None)
+    obj_list.add_argument("--markdown", action="store_true", help="print coverage matrix as Markdown")
+    obj_list.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    obj_list.set_defaults(run=objectives_list_command)
+
+    obj_rank = obj_sub.add_parser("rank", help="rank candidates in a study by B'(x; lambda, N)")
+    obj_rank.add_argument("study", help="study JSON file (schema ecalc.objective_study/1)")
+    obj_rank.add_argument("--lambda", dest="lam", type=float, required=True, help="energy-performance tradeoff weight")
+    obj_rank.add_argument("--scale", type=float, required=True, help="deployment scale N (expected inference queries)")
+    obj_rank.add_argument("--mode", choices=[MODE_RAW, MODE_NORMALIZED], default=MODE_RAW)
+    obj_rank.add_argument("--reference", default=None, help="reference candidate name for normalized mode")
+    obj_rank.add_argument("--pareto-only", action="store_true", help="restrict ranking to the Pareto frontier")
+    obj_rank.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    obj_rank.set_defaults(run=objectives_rank_command)
+
+    obj_front = obj_sub.add_parser("frontier", help="compute the Pareto frontier S_global(N) of a study")
+    obj_front.add_argument("study", help="study JSON file (schema ecalc.objective_study/1)")
+    obj_front.add_argument("--scale", type=float, required=True, help="deployment scale N (expected inference queries)")
+    obj_front.add_argument("--metric", default=None, help="metric name to trade off against energy (default: loss)")
+    obj_front.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    obj_front.set_defaults(run=objectives_frontier_command)
+
+    predicates = commands.add_parser("predicates", help="evaluate and prune studies using ES-ML predicates")
+    pred_sub = predicates.add_subparsers(dest="predicates_command", required=True)
+    pred_check = pred_sub.add_parser("check", help="filter candidates in a study using a predicate file or flags")
+    pred_check.add_argument("study", help="study JSON file (schema ecalc.objective_study/1)")
+    pred_check.add_argument("--predicate", default=None, help="predicate JSON file (schema ecalc.predicate/1)")
+    pred_check.add_argument("--scale", type=float, default=None, help="deployment scale N")
+    pred_check.add_argument("--max-joules", type=float, default=None, help="upper bound on E_total(N)")
+    pred_check.add_argument("--metric", default=None, help="metric name for quality constraints or dominance")
+    pred_check.add_argument("--min-metric", type=float, default=None, help="lower bound on --metric (higher is better)")
+    pred_check.add_argument("--max-metric", type=float, default=None, help="upper bound on --metric (lower is better)")
+    pred_check.add_argument("--max-loss", type=float, default=None, help="upper bound on task loss B(x)")
+    pred_check.add_argument("--max-watts", type=float, default=None, help="upper bound on average inference power (W)")
+    pred_check.add_argument("--max-latency-ms", type=float, default=None, help="upper bound on inference batch latency (ms)")
+    pred_check.add_argument("--pareto-only", action="store_true", help="keep only Pareto-optimal candidates at --scale")
+    pred_check.add_argument("--prune-scale-range", nargs=2, type=float, metavar=("N_MIN", "N_MAX"), default=None,
+                            help="prune candidates provably dominated across all N in [N_MIN, N_MAX]")
+    pred_check.add_argument("--dump-predicate", default=None, help="write the composed predicate to JSON")
+    pred_check.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    pred_check.set_defaults(run=predicates_check_command)
 
     commands.add_parser("measure", help="measure on a CUDA GPU: static-power | kernels | model", add_help=False)
     return parser

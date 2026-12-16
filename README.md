@@ -20,6 +20,12 @@ expression trees for pipelines, and JSON serialization. Standard library only.
 - **Estimation** (`ecalc estimate`, `ecalc compose`): the energy of a model or of any pipeline
 from a signature database. No GPU needed.
 - **Formula mode** (optional): interpolate kernels you did not measure, clearly labelled.
+- **Objectives & lifecycle tradeoffs** (`ecalc.objectives`): 10 cataloged task objectives across
+  RFML, CV, and NLP, tunable lifecycle scoring `B'(x; λ, N)`, Pareto frontiers, and PyTorch loss
+  modules. See [docs/objectives.md](docs/objectives.md).
+- **ES-ML predicates** (`ecalc.predicates`): machine-readable first-order predicates for
+  feasibility checks, composition validity, and dominance-based semantic pruning. See
+  [docs/predicates.md](docs/predicates.md).
 
 Models supported out of the box: YOLO26 n/s/m/l/x (Ultralytics) and three RFML modulation
 classifiers (`rf_vgg`, `rf_resnet`, `rf_lstm`).
@@ -82,6 +88,8 @@ The definitions, the algebraic laws and the file formats are in
 | `ecalc inspect --model rf_vgg --batch-size 32` | the kernels of a model and their keys | torch (CPU) |
 | `ecalc measure static-power \| kernels \| model` | measure on your GPU into `data/ecalc.sqlite` | a CUDA GPU |
 | `ecalc export` | write the store as `data/signature_database.jsonl` | — |
+| `ecalc objectives list \| rank \| frontier` | list cataloged objectives, rank studies by `B'(x; λ, N)`, or compute Pareto frontiers | a study JSON |
+| `ecalc predicates check <study.json>` | filter and prune candidates using ES-ML predicates with proof traces | a study JSON |
 
 Useful options: `--direction backward`, `--level leaf`, `--fill formula`, `--kernels` (per-kernel
 table), `--json` (which also carries the times).
@@ -159,6 +167,8 @@ Setup: one NVIDIA A40 with a 300 W power cap, FP32 with TF32, PyTorch 2.14.
 
 ```text
 ecalc/calculus/           signature schema, sequential / parallel, expressions, serialization (standard library only)
+ecalc/objectives/         task objective catalog, lifecycle B'(x; λ, N), Pareto frontier, optional PyTorch losses & metrics
+ecalc/predicates/         machine-readable ES-ML predicates, combinators, and semantic pruning (standard library only)
 ecalc/formula/            optional estimates for unmeasured kernels: interpolation, light ops
 ecalc/command_line.py     the ecalc command
 ecalc/signature.py        structural signature of a torch module or functional op -> kernel key
@@ -171,7 +181,7 @@ ecalc/models.py, rfml.py  YOLO26 and RFML model registry
 scripts/                  wrappers for the measurement commands, run_all.sh, estimate_model.py (reports and plots), measure_overlap.py
 examples/                 pipeline files and library usage
 tests/                    laws, serialization, formula mode, capture, command line; fixtures hold model structure only
-docs/                     formalism.md, measurement.md, formula.md, figures/
+docs/                     formalism.md, measurement.md, formula.md, objectives.md, predicates.md, figures/
 ```
 
 ## Acknowledgements

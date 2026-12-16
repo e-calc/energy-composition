@@ -49,7 +49,7 @@ class MeasureConfig:
     cooldown_s: float = 3.0
     num_warmup: int = 50
     num_calibration: int = 1000
-    warmup_settle_s: float | None = None  # run the workload this long before each window (replaces num_warmup)
+    warmup_settle_s: float | None = 3.0  # run the workload this long before each window (replaces num_warmup)
     repeats: int = 1
     clock_sample_period_s: float = 0.05
     dtype: str = "fp32"          # precision label; fp32 with TF32 allowed is the only one supported

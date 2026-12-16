@@ -49,9 +49,10 @@ Every kernel, and every whole model, is measured the same way with
 2. **Calibrate.** 50 warm-up calls, then 1000 calls to estimate the time per call.
 3. **Cool down.** The GPU idles (3 s by default) so every trial starts from a similar
    temperature.
-4. **Warm up, then measure.** 50 calls, then back-to-back calls for a 5 s window. Energy comes
-   from the GPU's cumulative energy counter (NVML) read at both ends of the window, time from
-   the wall clock.
+4. **Warm up, then measure.** A 3 s thermal settle (`--settle 3.0`, default) brings the GPU to
+   its steady-state temperature and clocks before back-to-back calls run for a 5 s window. Energy
+   comes from the GPU's cumulative energy counter (NVML) read at both ends of the window, time
+   from the wall clock.
 5. **Repeat.** With `--repeats n` the trial with the median energy is kept.
 
 The stored values are per call: `time_s = window time / calls` and
@@ -110,8 +111,11 @@ energy window. The rest of the protocol is unchanged.
 - The whole-model reference is the gradient of the model's raw outputs with respect to every
   parameter, by the same call. For YOLO26 the raw outputs are the head tensors before box
   decoding and top-k selection.
-- Recurrent layers are switched to train mode for the backward measurement (cuDNN refuses a
-  recurrent backward in eval mode) and restored afterwards.
+- Recurrent layers (`nn.RNNBase`) are switched to train mode for the backward measurement (cuDNN
+  refuses a recurrent backward in eval mode) and measured without `retain_graph=True` by
+  subtracting a matching train-mode forward pass from a fresh `forward + backward` pass
+  (`measure_recurrent_backward`), avoiding the cuDNN `retain_graph=True` overhead, and restored
+  afterwards.
 
 **Scope.** This is the backward pass of the model as deployed for inference: convolutions are
 fused with their batch normalization, so there is no batch-norm backward, and there is no loss,
@@ -127,13 +131,14 @@ relative to measured:
 | YOLO26 n, s, m, l, x | 1 | +3.7% to +14.9% | +16.7% to +47.5% |
 | rf_vgg, rf_resnet | 256 | +0.2% to +5.1% | +14.1% to +17.4% |
 | rf_vgg, rf_resnet | 32 | +24.1% to +34.8% | +45.1% to +67.6% |
-| rf_lstm | 32 and 256 | +11.2%, +12.8% | +2.7%, +1.5% |
 
 Backward composes as well as forward when the kernels are large, and overestimates when they
 are small. The sum of isolated kernel times is well above the whole-model time there, which
 points at a per-call cost of an isolated `torch.autograd.grad` that the whole-model call pays
-once; this has not been isolated yet. The rf_lstm gap is in energy, not time, and is also
-unexplained.
+once. For recurrent models (`rf_lstm`), measuring backward without `retain_graph=True`
+(`measure_recurrent_backward`) under a 3 s warmup settle brings full training-step composition
+(`forward + loss + backward + optimizer`) to within `−0.6%` at batch 256 (see
+[objectives.md](objectives.md)).
 
 ## Things that go wrong
 

@@ -31,7 +31,7 @@ from zeus.monitor import ZeusMonitor
 from zeus.profile import measure as zeus_measure
 
 from .calculus.kernel import BACKWARD, FORWARD
-from .capture import LayerRecord, model_backward_graph
+from .capture import LayerRecord, _replace_inference_tensors, differentiable_outputs, model_backward_graph
 from .config import MeasureConfig
 from .gpu import ClockSampler, persistence_mode_on
 from .models import precision_flags, versions
@@ -188,6 +188,81 @@ def _summary_row(med: TrialStats, trials: list[TrialStats], cfg: MeasureConfig, 
     return row
 
 
+def has_recurrent_module(module: torch.nn.Module | None) -> bool:
+    """True when ``module`` contains any ``nn.RNNBase`` submodule (LSTM/GRU/RNN)."""
+    return module is not None and any(isinstance(m, torch.nn.RNNBase) for m in module.modules())
+
+
+def measure_recurrent_backward(
+    run: Callable,
+    inputs,
+    parameters: list[torch.nn.Parameter],
+    modules: list[torch.nn.Module],
+    input_gradient: bool,
+    monitor: ZeusMonitor,
+    handle,
+    cfg: MeasureConfig,
+    log: Callable[[str], None] | None = None,
+    seed: int = 0,
+) -> tuple[TrialStats, list[TrialStats]]:
+    """Measure backward pass of a recurrent module without ``retain_graph=True``.
+
+    cuDNN RNN backward incurs substantial extra latency and energy under ``retain_graph=True``
+    relative to a normal ``retain_graph=False`` training pass. We therefore measure a fresh
+    ``forward + backward(retain_graph=False)`` step and subtract the matching ``forward`` pass.
+    """
+    _replace_inference_tensors(modules)
+    restore_eval = [m for m in modules if isinstance(m, torch.nn.RNNBase) and not m.training]
+    for m in restore_eval:
+        m.train()
+    restore_frozen = [p for p in parameters if not p.requires_grad]
+    for p in restore_frozen:
+        p.requires_grad_(True)
+    single = isinstance(inputs, torch.Tensor)
+    base_inputs = [t.detach().clone() for t in ([inputs] if single else inputs)]
+    try:
+        with torch.no_grad():
+            sample_out = run(base_inputs[0] if single else base_inputs)
+        # Build matching grad_outputs once with a deterministic seed.
+        probe_leaves = [t.detach().clone().requires_grad_(input_gradient) for t in base_inputs]
+        with torch.enable_grad():
+            probe_out = differentiable_outputs(run(probe_leaves[0] if single else probe_leaves))
+        if not probe_out:
+            raise RuntimeError("the kernel has no differentiable output")
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+        grad_outputs = [torch.randn(tuple(o.shape), generator=gen, dtype=o.dtype).to(o.device) for o in probe_out]
+        del probe_out, probe_leaves, sample_out
+
+        def run_fwd() -> None:
+            with torch.no_grad():
+                run(base_inputs[0] if single else base_inputs)
+
+        def run_fb() -> None:
+            leaves = [t.detach().requires_grad_(input_gradient) for t in base_inputs]
+            with torch.enable_grad():
+                outputs = differentiable_outputs(run(leaves[0] if single else leaves))
+                wrt = [t for t in leaves if t.requires_grad] + list(parameters)
+                torch.autograd.grad(outputs, wrt, grad_outputs, retain_graph=False, allow_unused=True)
+
+        med_fwd, _ = measure_callable(run_fwd, monitor, handle, cfg, log=log)
+        med_fb, trials_fb = measure_callable(run_fb, monitor, handle, cfg, log=log)
+        diff_trials = [
+            dataclasses.replace(
+                t,
+                energy_j=max(0.0, t.energy_j - med_fwd.energy_j),
+                time_s=max(0.0, t.time_s - med_fwd.time_s),
+            )
+            for t in trials_fb
+        ]
+        median = sorted(diff_trials, key=lambda t: t.energy_j)[len(diff_trials) // 2]
+        return median, diff_trials
+    finally:
+        for p in restore_frozen:
+            p.requires_grad_(False)
+        for m in restore_eval:
+            m.eval()
+
+
 def measure_kernel(rec: LayerRecord, monitor: ZeusMonitor, handle, cfg: MeasureConfig, gpu_name: str,
                    input_source: str = "captured", device="cuda", log=None) -> dict:
     """Isolated measurement of one layer; returns a ``kernel_energy`` row."""
@@ -197,8 +272,15 @@ def measure_kernel(rec: LayerRecord, monitor: ZeusMonitor, handle, cfg: MeasureC
         inputs = synthesize_inputs(rec.input_sig, device)
     else:
         raise ValueError(input_source)
-    with kernel_callable(rec, inputs) as fn:
-        med, trials = measure_callable(fn, monitor, handle, cfg, log=log)
+    if rec.direction == BACKWARD and has_recurrent_module(rec.module):
+        modules = list(rec.module.modules()) if rec.module is not None else []
+        parameters = list(rec.module.parameters()) if rec.module is not None else []
+        med, trials = measure_recurrent_backward(
+            rec.run, inputs, parameters, modules, rec.input_gradient, monitor, handle, cfg, log=log
+        )
+    else:
+        with kernel_callable(rec, inputs) as fn:
+            med, trials = measure_callable(fn, monitor, handle, cfg, log=log)
     row = _summary_row(med, trials, cfg, handle, gpu_name)
     row.update(
         kernel_key=rec.kernel_key, kernel_type=rec.layer_type, short_desc=rec.short_desc,
@@ -212,8 +294,13 @@ def measure_model_e2e(det: torch.nn.Module, x: torch.Tensor, monitor: ZeusMonito
                       gpu_name: str, model_name: str, batch: int, imgsz: int, log=None,
                       direction: str = FORWARD) -> dict:
     """Same protocol applied to the full fused forward (or backward pass); returns a ``model_runs`` row."""
-    with model_callable(det, x, direction) as fn:
-        med, trials = measure_callable(fn, monitor, handle, cfg, log=log)
+    if direction == BACKWARD and has_recurrent_module(det):
+        med, trials = measure_recurrent_backward(
+            det, x, list(det.parameters()), list(det.modules()), False, monitor, handle, cfg, log=log
+        )
+    else:
+        with model_callable(det, x, direction) as fn:
+            med, trials = measure_callable(fn, monitor, handle, cfg, log=log)
     row = _summary_row(med, trials, cfg, handle, gpu_name)
     row.update(model_name=model_name, batch=batch, imgsz=imgsz, gpu_kernel_time_s=None, direction=direction)
     return row
